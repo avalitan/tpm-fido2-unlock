@@ -10,6 +10,7 @@
     packages = forSystems (system: let pkgs = nixpkgs.legacyPackages.${system}; in {
       default = import ./nix/package.nix { inherit pkgs; };
       combined-unlock = self.packages.${system}.default;
+      native = pkgs.callPackage ./nix/native-package.nix { };
       management = import ./nix/management-package.nix { inherit pkgs; };
     });
     checks = forSystems (system: let

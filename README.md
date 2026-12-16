@@ -79,9 +79,23 @@ read-only bundle mount is unmounted after consumers finish.
 Flake exports:
 
 - `packages.SYSTEM.default` / `combined-unlock`: boot provider and phase closer.
+- `packages.SYSTEM.native`: optional Rust boot provider and phase closer.
 - `packages.SYSTEM.management`: separate `combined-unlock-manage` command.
 - `nixosModules.default` / `combinedUnlock`: reusable NixOS module.
 - `checks.SYSTEM.policy`: isolated software-TPM test.
+
+For a guarded UKI with pinned FIDO identities, opt in with
+`boot.initrd.combinedUnlock.implementation = "rust";`. This requires
+PCR15 phase closure and an `identityPolicy` for every provider. It reads
+the existing guarded v2 bundles and v3 epoch sets. Enrollment, UKI
+approval and epoch management still use the existing management command.
+The Python provider remains the default and supports legacy bundles.
+
+The Rust package links to libfido2, OpenSSL and TSS2. It uses the TSS2
+bindings directly because the higher-level Rust wrapper lacks `PolicyNV`.
+The Cargo `vm-test` feature accepts a private swtpm socket for the disposable
+`tests/smoke_native_vm.py` parity test. The normal Nix package omits that
+feature and uses the kernel TPM resource manager.
 
 x86_64-linux is the tested platform; aarch64-linux exports are provided but have
 not been built or boot-tested.

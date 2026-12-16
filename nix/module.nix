@@ -1,7 +1,9 @@
 { config, lib, pkgs, utils, ... }:
 let
   cfg = config.boot.initrd.combinedUnlock;
-  package = import ./package.nix { inherit pkgs; };
+  native = cfg.implementation == "rust";
+  package = if native then pkgs.callPackage ./native-package.nix { } else import ./package.nix { inherit pkgs; };
+  nativeEnvironment = lib.optionalAttrs native { LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.tpm2-tss ]; };
   names = builtins.attrNames cfg.providers;
   configured = lib.filterAttrs (_: value: value.configureLuks) cfg.providers;
   members = name: [ name ] ++ cfg.providers.${name}.shareWith;
@@ -19,6 +21,11 @@ let
 in {
   options.boot.initrd.combinedUnlock = {
     enable = lib.mkEnableOption "experimental combined TPM-policy and FIDO2 unlocking";
+    implementation = lib.mkOption {
+      type = lib.types.enum [ "python" "rust" ];
+      default = "python";
+      description = "Early-boot implementation. Rust requires guarded UKI bundles and pinned FIDO identities.";
+    };
     providers = lib.mkOption {
       default = { };
       description = "Public sealed bundles and their root-only key sockets; no enrollment secrets.";
@@ -87,6 +94,10 @@ in {
   config = lib.mkIf cfg.enable {
     assertions = [
       { assertion = names != [ ]; message = "combinedUnlock requires at least one provider."; }
+      {
+        assertion = !native || (cfg.phasePCR == 15 && lib.all (name: cfg.providers.${name}.identityPolicy != null) names);
+        message = "The Rust provider requires guarded UKI bundles with PCR15 and an identity policy for every provider.";
+      }
       { assertion = lib.all (name: builtins.match "[A-Za-z0-9_-]+" name != null) names;
         message = "combinedUnlock provider names may contain only letters, digits, underscores and hyphens."; }
       { assertion = builtins.length managedNames == builtins.length (lib.unique managedNames);
@@ -109,8 +120,8 @@ in {
     boot.initrd.systemd.enable = lib.mkIf (lib.versionOlder config.system.nixos.release "26.11") true;
     boot.initrd.availableKernelModules = [ "tpm_crb" "tpm_tis" "usbhid" "hid_generic" ]
       ++ lib.optionals (mount != null && mount.fsType == "vfat") [ "vfat" "nls_cp437" "nls_iso8859_1" ];
-    boot.initrd.systemd.storePaths = [
-      package package.python pkgs.python3 pkgs.libfido2 pkgs.cryptsetup
+    boot.initrd.systemd.storePaths = [ package ] ++ lib.optional native pkgs.tpm2-tss ++ lib.optionals (!native) [
+      package.python pkgs.python3 pkgs.libfido2 pkgs.cryptsetup
       "${../src/provider.py}" "${../src/phase.py}"
     ] ++ lib.optional (mount != null) pkgs.util-linux
       ++ lib.filter (value: value != null) (builtins.attrValues identityPolicies);
@@ -142,6 +153,7 @@ in {
     boot.initrd.systemd.services = lib.mkMerge [
       (lib.mapAttrs' (name: value: lib.nameValuePair (unitName name) {
         description = "Combined TPM and FIDO2 key provider for ${name}";
+        environment = nativeEnvironment;
         unitConfig = { DefaultDependencies = false; }
           // lib.optionalAttrs (mount != null) { RequiresMountsFor = mount.mountPoint; };
         serviceConfig = {
@@ -165,6 +177,7 @@ in {
       }) managedNames))
       { ${phase} = {
         description = "Close experimental TPM unsealing before switch-root";
+        environment = nativeEnvironment;
         requiredBy = [ "initrd-cleanup.service" "initrd-switch-root.service" ];
         before = [ "initrd-cleanup.service" "initrd-switch-root.service" "initrd-switch-root.target" ];
         # A shared provider may still hold its key while waiting for a member.
@@ -174,7 +187,7 @@ in {
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          ExecStart = "${package}/bin/combined-unlock-close-phase --pcr ${toString cfg.phasePCR}";
+          ExecStart = "${package}/bin/${if native then "combined-unlock close-phase" else "combined-unlock-close-phase"} --pcr ${toString cfg.phasePCR}";
           TimeoutStartSec = 10;
         } // lib.optionalAttrs (mount != null) {
           ExecStartPost = "${pkgs.util-linux}/bin/umount ${lib.escapeShellArg mount.mountPoint}";

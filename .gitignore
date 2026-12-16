@@ -9,3 +9,4 @@ result-*
 *.img
 *.qcow2
 bundle*.json
+/native/target/

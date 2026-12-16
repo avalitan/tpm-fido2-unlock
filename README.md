@@ -81,7 +81,9 @@ Flake exports:
 - `packages.SYSTEM.default` / `combined-unlock`: boot provider and phase closer.
 - `packages.SYSTEM.native`: optional Rust boot provider and phase closer.
 - `packages.SYSTEM.management`: separate `combined-unlock-manage` command.
-- `nixosModules.default` / `combinedUnlock`: reusable NixOS module.
+- `packages.SYSTEM.signed-boot-tools`: UKI staging, PCR prediction and promotion.
+- `nixosModules.default` / `combinedUnlock`: reusable initrd unlock module.
+- `nixosModules.signedBoot`: optional signed-generation management module.
 - `checks.SYSTEM.policy`: isolated software-TPM test.
 
 For a guarded UKI with pinned FIDO identities, opt in with
@@ -99,6 +101,46 @@ feature and uses the kernel TPM resource manager.
 
 x86_64-linux is the tested platform; aarch64-linux exports are provided but have
 not been built or boot-tested.
+
+## Signed generation updates
+
+For an enrolled x86-64 system using systemd-boot, a reviewed recovery or guarded
+UKI, and PCR15 phase closure, import `nixosModules.signedBoot` alongside the
+initrd unlock module. Set the normal EFI mount and filesystem device in NixOS.
+
+```nix
+boot.tpmFido2SignedBoot = {
+  enable = true;
+  stateDir = "/var/lib/tpm-fido2-unlock";
+  bundle = "/efi/unlock/primary.json";
+  provider = "cryptroot";
+};
+```
+
+The example assumes that the existing, writable bundle is on the ESP. Put the
+reviewed loader and baseline images in `stateDir` under the names
+`<prefix>-systemd-boot.efi`, `<prefix>-recovery.efi` and
+`<prefix>-guarded.efi`, matching the deployed images. The prefix defaults to
+the hostname. Store the existing approval authority as `authority.pem` and
+the baseline guarded measurements as `expected-guarded-pcrs.json` there.
+Keep the signing and approval keys in root-only runtime storage. The Nix
+configuration takes path strings. The db key and certificate default to the
+standard sbctl paths and can be overridden with `dbKey` and `dbCertificate`.
+
+The module switches NixOS to its external bootloader hook. `nixos-rebuild boot`
+builds a UKI from the generation's BootSpec, signs it with the existing db
+key, verifies the current boot chain and TPM measurements, and adds the
+candidate's predicted PCRs to the existing bundle. The candidate is selected
+for one boot. It becomes the default only after the configured provider logs
+a successful combined unlock for the current epoch and the readiness unit
+(default `display-manager.service`) is active. The recovery image and LUKS
+enrollment are separate provisioning steps.
+
+`boot.tpmFido2SignedBoot.settingsFile` exposes the settings used by the
+packaged commands. Manual staging uses
+`stage-guarded-uki SETTINGS ENTRY SYSTEM UNSIGNED_UKI manual`, which selects
+the entry for one boot. `measure-guarded-uki --settings SETTINGS` verifies the
+running baseline and predicts the baseline guarded image's measurements.
 
 ## Explicit provisioning and enrollment
 

@@ -7,11 +7,13 @@
   in {
     nixosModules.default = import ./nix/module.nix;
     nixosModules.combinedUnlock = self.nixosModules.default;
+    nixosModules.signedBoot = import ./nix/signed-boot-module.nix;
     packages = forSystems (system: let pkgs = nixpkgs.legacyPackages.${system}; in {
       default = import ./nix/package.nix { inherit pkgs; };
       combined-unlock = self.packages.${system}.default;
       native = pkgs.callPackage ./nix/native-package.nix { };
       management = import ./nix/management-package.nix { inherit pkgs; };
+      signed-boot-tools = import ./nix/signed-boot-tools.nix { inherit pkgs; };
     });
     checks = forSystems (system: let
       pkgs = nixpkgs.legacyPackages.${system};

@@ -29,12 +29,19 @@ def encode(value):
     return base64.b64encode(value).decode()
 
 
-def policy_ref(epoch, profile='legacy'):
+def policy_ref(epoch, profile='legacy', encoding=None):
     if profile == 'uki':
-        return b'tpm-fido2-unlock/uki-v2/epoch/' + epoch.to_bytes(8, 'big')
-    if profile != 'legacy':
+        prefix = b'tpm-fido2-unlock/uki-v2/epoch/'
+    elif profile == 'legacy':
+        prefix = b'nixos-trial/unseal/v1/epoch/'
+    else:
         raise ValueError('Unknown policy profile')
-    return b'nixos-trial/unseal/v1/epoch/' + epoch.to_bytes(8, 'big')
+    reference = prefix + epoch.to_bytes(8, 'big')
+    if encoding is None:
+        return reference
+    if encoding == 'sha256':
+        return hashlib.sha256(reference).digest()
+    raise ValueError('Unknown policy reference encoding')
 
 
 def run(*args, data=None):
@@ -50,8 +57,10 @@ def session(tpm, trial=False):
                                  None, TPM2_ALG.SHA256)
 
 
-def finish_policy(tpm, auth, signer_name, ticket, approved, epoch, index, profile='legacy'):
-    tpm.policy_authorize(auth, approved, signer_name, ticket, policy_ref(epoch, profile))
+def finish_policy(tpm, auth, signer_name, ticket, approved, epoch, index, profile='legacy',
+                  *, policy_ref_encoding=None):
+    ref = policy_ref(epoch, profile, policy_ref_encoding)
+    tpm.policy_authorize(auth, approved, signer_name, ticket, ref)
     tpm.policy_nv(index, index, auth, epoch.to_bytes(8, 'big'), TPM2_EO.EQ)
     # This mandatory phase check follows PolicyAuthorize too.
     tpm.policy_pcr(auth, PHASE_DIGEST, 'sha256:15' if profile == 'uki' else 'sha256:11')
@@ -83,7 +92,8 @@ def recover_parameters(bundle, tcti):
         raise ValueError('Unsupported bundle version')
     profile = 'uki' if version == 2 else 'legacy'
     epoch = bundle['epoch']
-    ref = policy_ref(epoch, profile)
+    encoding = bundle.get('policy_ref_encoding')
+    ref = policy_ref(epoch, profile, encoding)
     public, _ = TPM2B_PUBLIC.unmarshal(decode(bundle['public']))
     private, _ = TPM2B_PRIVATE.unmarshal(decode(bundle['private']))
     with ESAPI(tcti) as tpm:
@@ -114,7 +124,8 @@ def recover_parameters(bundle, tcti):
             handles.remove(signer)
             obj = tpm.load(parent, private, public)
             handles.append(obj)
-            finish_policy(tpm, auth, name, ticket, approved, epoch, index, profile)
+            finish_policy(tpm, auth, name, ticket, approved, epoch, index, profile,
+                          policy_ref_encoding=encoding)
             wrapping_key = bytes(tpm.unseal(obj, session1=auth))
             plaintext = AESGCM(wrapping_key).decrypt(decode(bundle['nonce']),
                                                     decode(bundle['envelope']), AAD)

@@ -46,8 +46,9 @@ def approve(tpm, bundle, authority, expected=None):
     finally:
         tpm.flush_context(auth)
     profile = 'uki' if bundle['version'] == 2 else 'legacy'
+    ref = policy_ref(bundle['epoch'], profile, bundle.get('policy_ref_encoding'))
     entry = dict(approved=encode(digest), signature=encode(authority.sign(
-        digest + policy_ref(bundle['epoch'], profile), padding.PKCS1v15(), hashes.SHA256())))
+        digest + ref, padding.PKCS1v15(), hashes.SHA256())))
     if profile == 'uki':
         entries = [item for item in bundle.get('approvals', []) if item['approved'] != entry['approved']]
         if len(entries) >= 16:
@@ -57,7 +58,8 @@ def approve(tpm, bundle, authority, expected=None):
         bundle.update(entry)
 
 
-def seal(tpm, index, parent, params, authority, pcrs=PCRS, profile='legacy', epoch=None):
+def seal(tpm, index, parent, params, authority, pcrs=PCRS, profile='legacy', epoch=None,
+         *, policy_ref_encoding='sha256'):
     current = int.from_bytes(bytes(tpm.nv_read(index, 8)), 'big')
     if epoch is None:
         epoch = current
@@ -72,7 +74,8 @@ def seal(tpm, index, parent, params, authority, pcrs=PCRS, profile='legacy', epo
         tpm.flush_context(signer)
     auth = session(tpm, trial=True)
     try:
-        finish_policy(tpm, auth, name, TPMT_TK_VERIFIED(tag=TPM2_ST.VERIFIED, hierarchy=TPM2_RH.NULL), b'', epoch, index, profile)
+        finish_policy(tpm, auth, name, TPMT_TK_VERIFIED(tag=TPM2_ST.VERIFIED, hierarchy=TPM2_RH.NULL),
+                      bytes(32), epoch, index, profile, policy_ref_encoding=policy_ref_encoding)
         digest = bytes(tpm.policy_get_digest(auth))
     finally:
         tpm.flush_context(auth)
@@ -88,6 +91,8 @@ def seal(tpm, index, parent, params, authority, pcrs=PCRS, profile='legacy', epo
                   index=int(tpm.tr_get_tpm_handle(index)), pcrs=pcrs,
                   authority=public_key.decode(), public=encode(public.marshal()),
                   private=encode(private.marshal()), nonce=encode(nonce), envelope=encode(envelope))
+    if policy_ref_encoding is not None:
+        bundle['policy_ref_encoding'] = policy_ref_encoding
     if profile == 'legacy':
         approve(tpm, bundle, authority)
     else:

@@ -37,6 +37,11 @@ def main():
                               salt=provider.encode(os.urandom(32)))
                 authority = management.new_authority()
                 bundle = management.seal(tpm, index, parent, params, authority)
+                legacy = management.seal(tpm, index, parent, params, authority, policy_ref_encoding=None)
+                assert bundle['policy_ref_encoding'] == 'sha256'
+                assert len(provider.policy_ref(bundle['epoch'], encoding='sha256')) == 32
+                assert 'policy_ref_encoding' not in legacy
+            assert provider.recover_parameters(legacy, tcti) == params
             for _ in range(5):
                 assert provider.recover_parameters(bundle, tcti) == params
             print('PASS: actual provider repeatedly unseals without global TPM flushes.', flush=True)
@@ -82,10 +87,14 @@ def main():
                 parent = tpm.tr_from_tpmpublic(management.PARENT)
                 uki = management.seal(tpm, index, parent, params, authority,
                                       'sha256:4,7,11', 'uki')
+                legacy_uki = management.seal(tpm, index, parent, params, authority,
+                                            'sha256:4,7,11', 'uki', policy_ref_encoding=None)
+                assert len(provider.policy_ref(uki['epoch'], 'uki', uki['policy_ref_encoding'])) == 32
                 future4 = hashlib.sha256(bytes(32) + bytes([42]) * 32).digest()
                 current11 = hashlib.sha256(bytes(32) + provider.CLOSED).digest()
                 expected = hashlib.sha256(future4 + bytes(32) + current11).digest()
                 management.approve(tpm, uki, authority, expected)
+                management.approve(tpm, legacy_uki, authority, expected)
             try:
                 provider.recover_parameters(uki, tcti)
             except ValueError:
@@ -96,6 +105,7 @@ def main():
                 tpm.pcr_extend(ESYS_TR.PCR4, TPML_DIGEST_VALUES(digests=[
                     TPMT_HA(hashAlg=TPM2_ALG.SHA256, digest=TPMU_HA(sha256=bytes([42]) * 32))]))
             assert provider.recover_parameters(uki, tcti) == params
+            assert provider.recover_parameters(legacy_uki, tcti) == params
             print('PASS: pre-approved future UKI measurements unlock only after matching PCR extension.', flush=True)
             with ESAPI(tcti) as tpm:
                 index = tpm.tr_from_tpmpublic(management.INDEX)
